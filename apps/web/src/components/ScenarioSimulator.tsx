@@ -55,6 +55,7 @@ export function ScenarioSimulator({ activeProject, onNavigateToChat }: ScenarioS
   const [error, setError] = useState<string | null>(null);
   const [simCandidates, setSimCandidates] = useState<DesignCandidate[]>([]);
   const [selectedIdx, setSelectedIdx] = useState<number>(0);
+  const latestSimulation = useRef(0);
   const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const isSiteBased =
@@ -76,6 +77,9 @@ export function ScenarioSimulator({ activeProject, onNavigateToChat }: ScenarioS
   }, []);
 
   const runSimulation = useCallback(async () => {
+    // A manual recalculation also supersedes any queued automatic run.
+    if (timerRef.current !== null) clearTimeout(timerRef.current);
+    const request = ++latestSimulation.current;
     setIsSimulating(true);
     setError(null);
     try {
@@ -100,6 +104,7 @@ export function ScenarioSimulator({ activeProject, onNavigateToChat }: ScenarioS
           priority_cost: costWeight / totalW,
         },
       });
+      if (request !== latestSimulation.current) return;
       if (res.data?.candidates?.length > 0) {
         setSimCandidates(res.data.candidates);
         setSelectedIdx(0);
@@ -107,9 +112,10 @@ export function ScenarioSimulator({ activeProject, onNavigateToChat }: ScenarioS
         setSimCandidates([]);
       }
     } catch (err: unknown) {
+      if (request !== latestSimulation.current) return;
       setError(err instanceof Error ? err.message : "Simulation request failed.");
     } finally {
-      setIsSimulating(false);
+      if (request === latestSimulation.current) setIsSimulating(false);
     }
   }, [
     projectType,
@@ -129,12 +135,13 @@ export function ScenarioSimulator({ activeProject, onNavigateToChat }: ScenarioS
   ]);
 
   useEffect(() => {
-    if (timerRef.current) clearTimeout(timerRef.current);
     timerRef.current = setTimeout(() => {
       void runSimulation();
     }, 250);
     return () => {
-      if (timerRef.current) clearTimeout(timerRef.current);
+      // Invalidate immediately, including the debounce window and unmount.
+      latestSimulation.current += 1;
+      if (timerRef.current !== null) clearTimeout(timerRef.current);
     };
   }, [runSimulation]);
 
