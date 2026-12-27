@@ -40,6 +40,10 @@ class PCMCNLPParser:
         "talegaon", "ravet", "punawale", "tathawade", "baner", "aundh", "kothrud",
         "kalewadi", "pimple saudagar", "pimple nilakh", "sangvi"
     ]
+    _LOCATION = r"\b(?:" + "|".join(map(re.escape, PCMC_LOCATIONS)) + r")\b"
+    _CORRIDOR = re.compile(
+        rf"\bfrom ({_LOCATION}) to ({_LOCATION})|\bbetween ({_LOCATION}) and ({_LOCATION})"
+    )
     
     def parse(self, text: str) -> ParsedRequest:
         text_lower = text.lower()
@@ -88,7 +92,16 @@ class PCMCNLPParser:
         return best if scores[best] > 0 else "road"
     
     def _extract_location(self, text_lower: str, text_orig: str):
-        found = [loc for loc in self.PCMC_LOCATIONS if loc in text_lower]
+        # An explicit corridor takes precedence over surrounding landmarks.
+        text = " ".join(text_lower.split())
+        corridor = self._CORRIDOR.search(text)
+        if corridor:
+            locations = [name for name in corridor.groups() if name]
+        else:
+            locations = re.findall(self._LOCATION, text)
+
+        # Keep distinct locations in order of first mention.
+        found = list(dict.fromkeys(locations))
         if len(found) >= 2:
             return f"{found[0].title()} to {found[1].title()}", found[0].title(), found[1].title()
         elif len(found) == 1:

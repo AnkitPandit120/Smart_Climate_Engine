@@ -3,6 +3,40 @@ import unittest
 from app.services.pcmc_nlp_parser import PCMCNLPParser
 
 
+class TestPCMCLocationParsing(unittest.TestCase):
+    def test_corridors_follow_the_request(self):
+        parser = PCMCNLPParser()
+        cases = [
+            ("Road from Wakad to Nigdi", "Wakad", "Nigdi"),
+            ("Road from Nigdi to Wakad", "Nigdi", "Wakad"),
+            ("PCMC road BETWEEN Pimple Saudagar AND Dehu Road.", "Pimple Saudagar", "Dehu Road"),
+            ("PCMC road between Dehu  Road and Pimple Saudagar", "Dehu Road", "Pimple Saudagar"),
+            ("Near Nigdi, widen the road from Baner to Pimple Nilakh", "Baner", "Pimple Nilakh"),
+            ("Wakad, Wakad, Nigdi and Baner", "Wakad", "Nigdi"),
+            ("Bridge from Hilltop to Riverside", "Hilltop", "Riverside"),
+        ]
+        for text, start, end in cases:
+            with self.subTest(text=text):
+                parsed = parser.parse(text)
+                self.assertEqual(parsed.start_location, start)
+                self.assertEqual(parsed.end_location, end)
+                self.assertEqual(parsed.location_description, f"{start} to {end}")
+
+    def test_single_and_missing_locations(self):
+        parser = PCMCNLPParser()
+        for text, expected in [
+            ("Park in Wakad", "Wakad"),
+            ("Wakad near Wakad", "Wakad"),
+            ("Road in Wakadkar", None),
+            ("Build a bridge", None),
+        ]:
+            with self.subTest(text=text):
+                parsed = parser.parse(text)
+                self.assertEqual(parsed.location_description, expected or "PCMC Area")
+                self.assertEqual(parsed.start_location, expected)
+                self.assertIsNone(parsed.end_location)
+
+
 class TestPCMCBudgetParsing(unittest.TestCase):
     def test_budget_crores_from_request(self):
         cases = [
