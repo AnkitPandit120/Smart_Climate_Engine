@@ -175,3 +175,51 @@ class TestRiskAnalysisService(unittest.TestCase):
         )
         self.assertGreater(opt.combinations_evaluated, 0)
         self.assertGreater(len(opt.recommended_combinations), 0)
+
+    def _drainage_factor(self, result):
+        return next(
+            factor
+            for factor in result.risk_factors
+            if factor.name == "Drainage pressure"
+        )
+
+    def test_zero_capacity_zero_runoff_has_no_drainage_pressure(self) -> None:
+        result = self.risk_service.analyze_risk(
+            _make_query(ProblemType.FLOODING),
+            _make_dataset(peak_runoff=0.0, capacity=0.0),
+        )
+        self.assertEqual(self._drainage_factor(result).contribution, 0.0)
+
+    def test_zero_capacity_positive_runoff_is_saturated(self) -> None:
+        result = self.risk_service.analyze_risk(
+            _make_query(ProblemType.FLOODING),
+            _make_dataset(peak_runoff=100.0, capacity=0.0),
+        )
+        factor = self._drainage_factor(result)
+        self.assertEqual(factor.contribution, 100.0)
+        self.assertIn("saturated", factor.explanation)
+
+    def test_positive_capacity_drainage_pressure_unchanged(self) -> None:
+        result = self.risk_service.analyze_risk(
+            _make_query(ProblemType.FLOODING),
+            _make_dataset(peak_runoff=50.0, capacity=100.0),
+        )
+        self.assertEqual(self._drainage_factor(result).contribution, 50.0)
+
+    def test_zero_capacity_endpoint_handler_returns_result(self) -> None:
+        from app.api.routes.risk_analysis import analyze_environmental_risk
+        from app.schemas.risk_analysis import RiskAnalysisRequest
+
+        response = analyze_environmental_risk(
+            RiskAnalysisRequest(
+                structured_query=_make_query(ProblemType.FLOODING),
+                environmental_data=_make_dataset(
+                    peak_runoff=100.0,
+                    capacity=0.0,
+                ),
+            )
+        )
+        self.assertEqual(
+            self._drainage_factor(response.result).contribution,
+            100.0,
+        )

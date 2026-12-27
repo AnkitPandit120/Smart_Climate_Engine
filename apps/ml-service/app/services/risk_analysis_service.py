@@ -43,17 +43,28 @@ class RiskAnalysisService:
         # -------------------------------------------------
         drainage = environmental_data.drainage
 
-        if drainage.estimated_peak_runoff_m3_per_hour > 0:
+        if drainage.estimated_peak_runoff_m3_per_hour <= 0:
+            drainage_pressure = 0
+        elif drainage.drainage_capacity_m3_per_hour <= 0:
+            # No capacity for positive runoff: saturated, finite pressure.
+            drainage_pressure = 100
+        else:
             drainage_pressure = (
                 drainage.estimated_peak_runoff_m3_per_hour
                 / drainage.drainage_capacity_m3_per_hour
             ) * 100
-        else:
-            drainage_pressure = 0
 
         drainage_pressure_score = min(drainage_pressure, 100)
 
-        if drainage_pressure_score >= 100:
+        if (
+            drainage.estimated_peak_runoff_m3_per_hour > 0
+            and drainage.drainage_capacity_m3_per_hour <= 0
+        ):
+            drainage_explanation = (
+                "Estimated peak runoff has no available drainage "
+                "capacity, so drainage pressure is treated as saturated."
+            )
+        elif drainage_pressure_score >= 100:
             drainage_explanation = (
                 "Estimated peak runoff exceeds available drainage capacity."
             )
