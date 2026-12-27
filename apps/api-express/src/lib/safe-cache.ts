@@ -1,7 +1,13 @@
 export interface CacheClient {
   get(key: string): Promise<string | null>;
   setex(key: string, ttlSeconds: number, value: string): Promise<unknown>;
+}
+
+export interface CacheConnector {
   connect(): Promise<unknown>;
+}
+
+export interface CachePinger {
   ping(): Promise<unknown>;
 }
 
@@ -59,7 +65,7 @@ export async function setCached(
 export const DEFAULT_CACHE_CONNECT_TIMEOUT_MS = 2000;
 
 export async function connectCacheSafely(
-  client: Pick<CacheClient, "connect">,
+  client: CacheConnector,
   logger: CacheLogger,
   timeoutMs: number = DEFAULT_CACHE_CONNECT_TIMEOUT_MS,
 ): Promise<boolean> {
@@ -76,7 +82,7 @@ export async function connectCacheSafely(
 }
 
 export async function pingCacheSafely(
-  client: Pick<CacheClient, "ping">,
+  client: CachePinger,
   timeoutMs: number = DEFAULT_CACHE_TIMEOUT_MS,
 ): Promise<boolean> {
   try {

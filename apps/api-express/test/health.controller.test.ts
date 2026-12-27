@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { createHealthHandler } from "../src/controllers/health.controller.js";
-import { connectCacheSafely } from "../src/lib/safe-cache.js";
+import { connectCacheSafely, getCached, setCached } from "../src/lib/safe-cache.js";
 
 function fakeRes() {
   const res: any = { statusCode: 0, body: undefined };
@@ -55,5 +55,43 @@ describe("connectCacheSafely", () => {
     const start = Date.now();
     assert.equal(await connectCacheSafely({ connect: () => new Promise(() => {}) }, logger, 20), false);
     assert.ok(Date.now() - start < 1000);
+  });
+});
+describe("recovery after a Redis outage", () => {
+  it("stays ready while Redis is down, then becomes healthy and cache resumes when Redis returns", async () => {
+    let redisUp = false;
+    const store = new Map<string, string>();
+    const cache = {
+      ping: async () => {
+        if (!redisUp) throw new Error("redis down");
+        return "PONG";
+      },
+      get: async (key: string) => {
+        if (!redisUp) throw new Error("redis down");
+        return store.get(key) ?? null;
+      },
+      setex: async (key: string, _ttl: number, value: string) => {
+        if (!redisUp) throw new Error("redis down");
+        store.set(key, value);
+        return "OK";
+      },
+    };
+    const logger = { warn: () => {} };
+    const handler = createHealthHandler({ db: upDb, cache });
+
+    const downRes = fakeRes();
+    await handler({} as any, downRes);
+    assert.equal(downRes.statusCode, 200);
+    assert.equal(downRes.body.status, "degraded");
+    assert.equal(await getCached(cache, "k", logger), null);
+
+    redisUp = true;
+    const upRes = fakeRes();
+    await handler({} as any, upRes);
+    assert.equal(upRes.statusCode, 200);
+    assert.equal(upRes.body.status, "healthy");
+
+    await setCached(cache, "k", 30, "v", logger);
+    assert.equal(await getCached(cache, "k", logger), "v");
   });
 });
