@@ -3,16 +3,24 @@ import { env } from "./config/env.js";
 import { logger } from "./config/logger.js";
 import { checkDbConnection } from "./db/pool.js";
 import { redis } from "./config/redis.js";
+import { connectCacheSafely } from "./lib/safe-cache.js";
 
 async function bootstrap() {
   logger.info("🚀 Starting Smart Climate Engine – API Gateway");
 
-  // Connect dependencies
-  await redis.connect();
-  logger.info("✅ Redis connected");
-
+  // The database is mandatory: fail startup if it is unavailable.
   await checkDbConnection();
   logger.info("✅ Database connected");
+
+  // Redis is an optional cache: a cache outage must not block startup.
+  // ioredis keeps reconnecting in the background, so cache operation
+  // resumes on its own when Redis returns.
+  const cacheConnected = await connectCacheSafely(redis, logger);
+  if (cacheConnected) {
+    logger.info("✅ Redis connected");
+  } else {
+    logger.warn("⚠️ Redis unavailable, starting without cache");
+  }
 
   const app = createApp();
 
@@ -26,7 +34,11 @@ async function bootstrap() {
   const shutdown = async (signal: string) => {
     logger.info(`📴 ${signal} received — shutting down gracefully`);
     server.close(async () => {
-      await redis.quit();
+      try {
+        await redis.quit();
+      } catch {
+        redis.disconnect();
+      }
       logger.info("✅ Shutdown complete");
       process.exit(0);
     });

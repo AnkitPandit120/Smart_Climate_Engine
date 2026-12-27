@@ -9,7 +9,7 @@
     "start": "node dist/index.js",
     "lint": "eslint src --ext .ts",
     "format": "prettier --write src",
-    "test": "tsx --test test/environmental.controller.test.ts"
+    "test": "tsx --test test/*.test.ts"
   },
   "dependencies": {
     "@types/multer": "^2.3.0",
