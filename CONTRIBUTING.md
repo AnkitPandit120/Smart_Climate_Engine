@@ -97,7 +97,7 @@ These are real issues found during codebase documentation. They make great start
 ### High-Priority Calculation & Logic Bugs
 1. **Permeable paving cost is 100× too low** — `apps/ml-service/app/services/pcmc_estimator.py` multiplies area by `0.000003` Cr/m² (₹30/m²) instead of `0.0003` Cr/m² (₹3,000/m²). Same `0.0000025` issue in `estimate_general`.
 2. **Lakhs parsed as Crores (100× inflation)** — `apps/ml-service/app/services/pcmc_nlp_parser.py` matches `lac(h)s?` in the same regex as `cr(ore)s?` without dividing by 100.
-3. **Corridor start/end order swapped** — `pcmc_nlp_parser.py` iterates `PCMC_LOCATIONS` in list order rather than order of appearance in the prompt (e.g., *"from Wakad to Nigdi"* becomes `Nigdi to Wakad`).
+3. **Corridor start/end order (resolved)** — `pcmc_nlp_parser.py` prioritizes explicit *from … to …* and *between … and …* pairs of known locations. Otherwise it uses the first two distinct known locations in the request.
 4. **Hardcoded `green_infra_requested=True`** — `pcmc_langgraph_workflow.py` (`stage_optimize_and_model`) ignores `parsed["green_infra_requested"]`.
 5. **Unknown project type fallback (resolved)** — `PCMCEstimator.estimate()` uses `estimate_general()` for projects without a dedicated model. Set `spatial_form` to `site` or `corridor` to override the default.
 6. **Heat model ignores ambient UHI input** — `PCMCTreeHeatModelTool.compute_heat_mitigation()` in `pcmc_external_tools.py` caps at hardcoded `2.5` instead of `ambient_uhi_severity_c`.
