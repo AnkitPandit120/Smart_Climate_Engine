@@ -41,7 +41,7 @@ All **29** routes registered in [apps/api-express/src/routes/index.ts](../apps/a
 |---|---|---|---|---|
 | `GET` | `/api/v1/environmental/data` | `getEnvironmentalData` | Query params: `variable`, `from`, `to`, `lat`, `lng`, `radius_km` (default 10), `limit` (default 100, max 500). No bounding box. Redis `env:data:*` (30s). | Active |
 | `GET` | `/api/v1/environmental/summary` | `getEnvironmentalSummary` | SQL `GROUP BY variable` (count, avg, min, max, latest). Redis `env:summary` (60s). | Active (not called by UI) |
-| `POST` | `/api/v1/files/upload` | `upload.single("file")`, `uploadFile` | Multer disk upload (25MB max, `./uploads`). Sends first 16 KB to ML `POST /internal/documents/analyze` (4s). Inserts `environmental.uploaded_files`. | Active |
+| `POST` | `/api/v1/files/upload` | `upload.single("file")`, `uploadFile` | Multer disk upload (25MB max, `./uploads`). Sends first 16 KiB to ML `POST /internal/documents/analyze` (4s). Inserts `environmental.uploaded_files`. | Active |
 | `GET` | `/api/v1/files` | `listFiles` | Lists `environmental.uploaded_files` | Active |
 | `DELETE` | `/api/v1/files/:id` | `deleteFile` | Deletes row from DB and file from disk | Active |
 
@@ -110,6 +110,28 @@ All **29** routes registered in [apps/api-express/src/routes/index.ts](../apps/a
 | `POST` | `/api/v1/decision/pipeline` | `FullPipelineRequest` → chains legacy MVP services + static reasoning string | Legacy |
 | `POST` | `/scenario-engine/simulate` | `SimulateScenarioRequest` → hardcoded keyword-branched simulation dict | Stub |
 | `POST` | `/optimization/recommend` | `RecommendRequest` → hardcoded Option D recommendation dict | Stub |
+
+### CSV upload samples
+
+The gateway sends at most 16 KiB of the UTF-8 file in `content_snippet`.
+`sample_truncated` indicates whether more bytes follow. A code point split
+at the limit is withheld. Invalid UTF-8 within the sample and read failures
+set `sample_error` to `invalid_utf8` or `unreadable`. Older clients can omit
+`sample_truncated` if they provide the original `size_bytes`.
+
+The ML service accepts an optional UTF-8 BOM, comma, semicolon or tab
+delimiters, double-quoted fields with doubled quotes, and LF, CRLF or CR
+line endings. The first nonblank record supplies the column names. In a
+truncated sample only records ending at a line break outside quotes count.
+Complete files may omit the final newline.
+
+`climate_indicators` includes `sample_truncated`, `csv_status`, `columns`
+and `sampled_rows` (data records in the sample, excluding the header).
+Only `ok` reports parsed columns. Empty files, clipped headers, invalid
+records or inconsistent widths, pipe separators, and multiple plausible
+delimiters produce `empty`, `incomplete_header`, `malformed`,
+`unsupported_dialect` and `ambiguous_dialect` respectively. Gateway errors
+are also reported as the CSV status.
 
 ### Internal Legacy MVP Endpoints (`/internal/*`)
 

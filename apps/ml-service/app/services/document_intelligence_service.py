@@ -2,9 +2,12 @@
 Document Intelligence Service for Smart Climate Engine
 Inspects uploaded municipal documents, GeoJSON/KML files, and CSV sensor feeds accurately.
 """
+import csv
 import json
 import os
-from typing import Any, Dict, List, Optional
+from io import StringIO
+from typing import Any, Dict, Iterator, List, Literal, Optional
+
 from pydantic import BaseModel, Field
 
 
@@ -15,6 +18,8 @@ class DocumentAnalysisRequest(BaseModel):
     size_bytes: int = 0
     region: Optional[str] = "PCMC Municipal Area"
     content_snippet: Optional[str] = None
+    sample_truncated: Optional[bool] = None
+    sample_error: Optional[Literal["invalid_utf8", "unreadable"]] = None
 
 
 class DocumentAnalysisResponse(BaseModel):
@@ -25,6 +30,66 @@ class DocumentAnalysisResponse(BaseModel):
     spatial_metadata: Optional[Dict[str, Any]] = None
     rag_indexed: bool = False
     rag_source_id: Optional[str] = None
+
+
+class _SampleBoundary(Exception):
+    """The byte limit was reached, possibly inside a quoted record."""
+
+
+def _sample_lines(text: str, truncated: bool) -> Iterator[str]:
+    for line in StringIO(text, newline=""):
+        if truncated and not line.endswith(("\r", "\n")):
+            break
+        yield line
+    if truncated:
+        # csv.reader can request several physical lines for a single row.
+        # Stop that row without treating the sample boundary as a real EOF.
+        raise _SampleBoundary
+
+
+def _csv_rows(text: str, truncated: bool, delimiter: str) -> Iterator[List[str]]:
+    try:
+        for row in csv.reader(_sample_lines(text, truncated), delimiter=delimiter, strict=True):
+            if row and (len(row) > 1 or row[0].strip()):
+                yield row
+    except _SampleBoundary:
+        return
+
+
+def _read_csv_sample(text: str, truncated: bool) -> tuple[str, List[str], int]:
+    text = text.removeprefix("\ufeff")
+    fallback = ("incomplete_header" if truncated else "empty", [], 0)
+    result = None
+    # A physical line may be only part of a quoted header. Test record
+    # widths over the sample and avoid guessing between valid dialects.
+    for delimiter in (",", ";", "\t", "|"):
+        if delimiter != "," and delimiter not in text:
+            continue
+        rows = _csv_rows(text, truncated, delimiter)
+        try:
+            headers = [field.strip() for field in next(rows, [])]
+            if not headers or (len(headers) == 1 and delimiter != ","):
+                continue
+            if not any(headers):
+                return "malformed", [], 0
+            row_count = 0
+            for row in rows:
+                if len(row) != len(headers):
+                    raise csv.Error("inconsistent record width")
+                row_count += 1
+        except csv.Error:
+            fallback = ("malformed", [], 0)
+            continue
+
+        if len(headers) == 1:
+            fallback = ("ok", headers, row_count)
+        elif result is not None:
+            return "ambiguous_dialect", [], 0
+        elif delimiter == "|":
+            return "unsupported_dialect", [], 0
+        else:
+            result = ("ok", headers, row_count)
+    return result or fallback
 
 
 class DocumentIntelligenceService:
@@ -66,7 +131,7 @@ class DocumentIntelligenceService:
 
         if ext in [".geojson", ".json", ".kml"] or "geo" in (request.mime_type or ""):
             resp = self._analyze_geospatial(request, snippet, size_kb)
-        elif ext == ".csv" or "csv" in (request.mime_type or ""):
+        elif ext == ".csv" or "csv" in (request.mime_type or "").lower():
             resp = self._analyze_tabular_csv(request, snippet, size_kb)
         elif ext == ".pdf" or "pdf" in (request.mime_type or ""):
             resp = DocumentAnalysisResponse(
@@ -131,22 +196,42 @@ class DocumentIntelligenceService:
         )
 
     def _analyze_tabular_csv(self, req: DocumentAnalysisRequest, snippet: str, size_kb: float) -> DocumentAnalysisResponse:
-        headers: List[str] = []
-        row_count = 0
+        truncated = req.sample_truncated
+        if truncated is None:
+            # Older gateways only provide the original file size.
+            truncated = req.size_bytes > len(snippet.encode("utf-8"))
 
-        if snippet:
-            lines = [l.strip() for l in snippet.split("\n") if l.strip()]
-            if lines:
-                headers = [h.strip() for h in lines[0].split(",")]
-                row_count = max(0, len(lines) - 1)
+        if req.sample_error:
+            status, headers, row_count = req.sample_error, [], 0
+        else:
+            status, headers, row_count = _read_csv_sample(snippet, truncated)
 
-        header_summary = ", ".join(headers[:6]) if headers else "No headers parsed"
+        messages = {
+            "empty": "Empty CSV file",
+            "incomplete_header": "No complete CSV header in the sample",
+            "invalid_utf8": "Invalid UTF-8 in CSV sample",
+            "unreadable": "Could not read CSV sample",
+            "malformed": "Malformed CSV sample",
+            "unsupported_dialect": "Unsupported CSV delimiter",
+            "ambiguous_dialect": "Ambiguous CSV delimiter in sample",
+        }
+        features = []
+        if status == "ok":
+            detail = f"{row_count} sampled rows, columns: {', '.join(headers[:6])}"
+            features = [f"{len(headers)} Columns", f"{row_count} Sampled Rows"]
+        else:
+            detail = messages[status]
+        if truncated:
+            detail += " (truncated sample)"
+
         return DocumentAnalysisResponse(
             document_type="hydrological_telemetry",
-            summary=f"CSV dataset '{req.original_name}' ({size_kb:.1f} KB): {row_count} sampled rows, columns: {header_summary}.",
+            summary=f"CSV dataset '{req.original_name}' ({size_kb:.1f} KB): {detail}.",
             climate_indicators={
                 "sampled_rows": row_count,
                 "columns": headers,
+                "sample_truncated": truncated,
+                "csv_status": status,
             },
-            extracted_features=[f"{len(headers)} Columns", f"{row_count} Sampled Rows"],
+            extracted_features=features,
         )
