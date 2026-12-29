@@ -14,6 +14,9 @@ from app.schemas.optimization import (
 from app.schemas.risk_analysis import AssessmentStatus, RiskLevel
 from app.schemas.scenario import Scenario
 
+DEFAULT_CURRENCY = "INR"
+SUPPORTED_CURRENCIES = frozenset({"INR", "USD", "EUR", "GBP"})
+
 
 def _is_worse_key(
     left: tuple[float, float, tuple[str, ...]],
@@ -122,7 +125,10 @@ class OptimizationService:
         self._validate_scenarios(scenarios)
 
         budget = request.structured_query.budget
-        currency = request.structured_query.currency or "INR"
+        currency = self._validate_currency(
+            request.structured_query.currency,
+            scenarios,
+        )
         priorities = [
             p.lower()
             for p in (request.structured_query.priorities or [])
@@ -277,6 +283,7 @@ class OptimizationService:
                 recommendation_reason=self._generate_reason(
                     combo=entry.combo,
                     total_cost=entry.total_cost,
+                    currency=currency,
                     metrics=entry.metrics,
                     optimization_score=entry.optimization_score,
                     budget=budget,
@@ -513,6 +520,57 @@ class OptimizationService:
         return f"combination-{number:03d}"
 
     # =============================================================
+    # CURRENCY VALIDATION
+    # =============================================================
+
+    def _normalize_currency(
+        self,
+        raw_currency: str | None,
+        *,
+        default: str | None = None,
+        context: str,
+    ) -> str:
+        if raw_currency is None:
+            if default is not None:
+                return default
+            raise ValueError(f"Missing currency for {context}.")
+        if not isinstance(raw_currency, str):
+            raise ValueError(f"Invalid currency for {context}: {raw_currency!r}.")
+        normalized = raw_currency.strip().upper()
+        if not normalized:
+            raise ValueError(f"Currency for {context} must not be empty.")
+        if normalized not in SUPPORTED_CURRENCIES:
+            supported = ", ".join(sorted(SUPPORTED_CURRENCIES))
+            raise ValueError(
+                f"Unsupported currency '{normalized}' for {context}. "
+                f"Supported currencies: {supported}."
+            )
+        return normalized
+
+    def _validate_currency(
+        self,
+        raw_budget_currency: str | None,
+        scenarios: list[Scenario],
+    ) -> str:
+        budget_currency = self._normalize_currency(
+            raw_budget_currency,
+            default=DEFAULT_CURRENCY,
+            context="budget",
+        )
+        for scenario in scenarios:
+            scenario_currency = self._normalize_currency(
+                scenario.currency,
+                context=f"scenario '{scenario.id}'",
+            )
+            if scenario_currency != budget_currency:
+                raise ValueError(
+                    f"Currency mismatch: budget uses {budget_currency}, "
+                    f"but scenario '{scenario.id}' uses {scenario_currency}. "
+                    "All portfolio costs must share a single currency."
+                )
+        return budget_currency
+
+    # =============================================================
     # EXPLANATION
     # =============================================================
 
@@ -520,6 +578,7 @@ class OptimizationService:
         self,
         combo: tuple[Scenario, ...],
         total_cost: float,
+        currency: str,
         metrics: dict,
         optimization_score: float,
         budget: float | None,
@@ -535,7 +594,7 @@ class OptimizationService:
             f"The combination of {names} achieved an "
             f"optimization score of {optimization_score:.2f}/100. "
             f"It has an estimated total cost of "
-            f"₹{total_cost:,.0f}, estimated flood-risk reduction "
+            f"{currency} {total_cost:,.0f}, estimated flood-risk reduction "
             f"of {metrics['flood_reduction']:.1f}%, and estimated "
             f"groundwater-recharge benefit of "
             f"{metrics['groundwater_benefit']:.1f}%. "
