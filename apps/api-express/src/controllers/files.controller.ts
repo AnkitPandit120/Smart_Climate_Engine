@@ -35,13 +35,24 @@ async function analyzeFileWithMlService(
   region: string,
   filePath?: string,
 ): Promise<string> {
+  const isCsv = originalName.toLowerCase().endsWith(".csv") || mime.toLowerCase().includes("csv");
+  const sampleLimit = 16 * 1024;
+  const sampleTruncated = size > sampleLimit;
   let contentSnippet = "";
-  if (filePath && fs.existsSync(filePath)) {
+  let sampleError: "invalid_utf8" | "unreadable" | undefined;
+  if (filePath) {
     try {
-      const buffer = fs.readFileSync(filePath);
-      contentSnippet = buffer.toString("utf-8", 0, Math.min(buffer.length, 16384));
-    } catch {
-      // binary or unreadable snippet
+      const sample = fs.readFileSync(filePath).subarray(0, sampleLimit);
+      if (isCsv) {
+        // Keep the BOM in the byte count. A streaming decode holds back only
+        // the unfinished UTF-8 sequence at the edge of a truncated sample.
+        const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+        contentSnippet = decoder.decode(sample, { stream: sampleTruncated });
+      } else {
+        contentSnippet = sample.toString("utf-8");
+      }
+    } catch (error) {
+      sampleError = error instanceof TypeError ? "invalid_utf8" : "unreadable";
     }
   }
 
@@ -56,6 +67,7 @@ async function analyzeFileWithMlService(
         size_bytes: size,
         region,
         content_snippet: contentSnippet,
+        ...(isCsv && { sample_truncated: sampleTruncated, sample_error: sampleError }),
       }),
       signal: AbortSignal.timeout(4000),
     });
