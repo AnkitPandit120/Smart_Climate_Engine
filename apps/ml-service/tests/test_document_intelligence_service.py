@@ -33,6 +33,33 @@ class TestTelemetryCsv(unittest.TestCase):
         self.assertEqual(result["csv_status"], "ok")
         self.assertFalse(result["sample_truncated"])
 
+    def test_single_column_records_distinguish_quotes_from_blank_lines(self):
+        for body, count in (
+            ("\n \t \n", 0),
+            ('""\n', 1),
+            ('" "\n', 1),
+            ('"\r\n  \r\n"\r\n', 1),
+            ('\n""\n  \n" "', 2),
+        ):
+            with self.subTest(body=body):
+                result = self.analyze("station\n" + body).climate_indicators
+                self.assertEqual(result["csv_status"], "ok")
+                self.assertEqual(result["sampled_rows"], count)
+
+    def test_blank_lines_inside_quotes_and_empty_tab_fields_are_preserved(self):
+        result = self.analyze('"site\n  \nname"\tvalue\n\t\n').climate_indicators
+        self.assertEqual(result["columns"], ["site\n  \nname", "value"])
+        self.assertEqual(result["sampled_rows"], 1)
+
+    def test_truncated_quoted_empty_record_needs_a_terminator(self):
+        for tail, count in (('"', 1), ('""', 1), ('""\n', 2), ('" "\r\n"\n', 2)):
+            with self.subTest(tail=tail):
+                text = "station\n雪\n" + tail
+                result = self.analyze(text, size_bytes=len(text.encode()) + 1).climate_indicators
+                self.assertEqual(result["csv_status"], "ok")
+                self.assertEqual(result["sampled_rows"], count)
+                self.assertTrue(result["sample_truncated"])
+
     def test_delimiters_inside_quotes(self):
         for sep in (",", ";", "\t"):
             with self.subTest(sep=sep):

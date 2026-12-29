@@ -121,8 +121,10 @@ set `sample_error` to `invalid_utf8` or `unreadable`. Older clients can omit
 
 The ML service accepts an optional UTF-8 BOM, comma, semicolon or tab
 delimiters, double-quoted fields with doubled quotes, and LF, CRLF or CR
-line endings. The first nonblank record supplies the column names. In a
-truncated sample only records ending at a line break outside quotes count.
+line endings. The first nonblank record supplies the column names. Blank
+lines between records are ignored. Quoted empty or whitespace-only fields
+count as explicit values, including in a single-column file. In a truncated
+sample only records ending at a line break outside quotes count.
 Complete files may omit the final newline.
 
 `climate_indicators` includes `sample_truncated`, `csv_status`, `columns`

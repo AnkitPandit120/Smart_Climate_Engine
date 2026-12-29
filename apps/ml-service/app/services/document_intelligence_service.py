@@ -6,6 +6,7 @@ import csv
 import json
 import os
 from io import StringIO
+from itertools import chain
 from typing import Any, Dict, Iterator, List, Literal, Optional
 
 from pydantic import BaseModel, Field
@@ -48,10 +49,14 @@ def _sample_lines(text: str, truncated: bool) -> Iterator[str]:
 
 
 def _csv_rows(text: str, truncated: bool, delimiter: str) -> Iterator[List[str]]:
+    lines = _sample_lines(text, truncated)
     try:
-        for row in csv.reader(_sample_lines(text, truncated), delimiter=delimiter, strict=True):
-            if row and (len(row) > 1 or row[0].strip()):
-                yield row
+        for first in lines:
+            # Only skip blank lines at record boundaries. Quotes and delimiters
+            # mark explicit fields, and the reader consumes any continuation lines.
+            if not first.strip() and delimiter not in first:
+                continue
+            yield next(csv.reader(chain((first,), lines), delimiter=delimiter, strict=True))
     except _SampleBoundary:
         return
 
