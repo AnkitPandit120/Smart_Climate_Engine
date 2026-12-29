@@ -1,6 +1,12 @@
+import heapq
 from itertools import combinations
+import math
 
 from app.schemas.optimization import (
+    DEFAULT_TOP_K,
+    MAX_COMBINATION_SIZE,
+    MAX_OPTIMIZATION_COMBINATIONS,
+    MAX_OPTIMIZATION_SCENARIOS,
     OptimizationRequest,
     OptimizationResponse,
     OptimizedCombination,
@@ -9,11 +15,112 @@ from app.schemas.risk_analysis import AssessmentStatus, RiskLevel
 from app.schemas.scenario import Scenario
 
 
+def _is_worse_key(
+    left: tuple[float, float, tuple[str, ...]],
+    right: tuple[float, float, tuple[str, ...]],
+) -> bool:
+    """Return True if ``left`` ranks strictly worse than ``right``."""
+    if left[0] != right[0]:
+        return left[0] < right[0]  # lower rounded optimization score is worse
+    if left[1] != right[1]:
+        return left[1] > right[1]  # higher rounded total cost is worse
+    return left[2] > right[2]  # lexicographically larger scenario IDs is worse
+
+
+class _CandidateEntry:
+    """Min-heap wrapper ordered from worst candidate to best candidate."""
+
+    __slots__ = (
+        "sort_key",
+        "combo",
+        "total_cost",
+        "rounded_cost",
+        "metrics",
+        "optimization_score",
+        "rounded_score",
+    )
+
+    def __init__(
+        self,
+        sort_key: tuple[float, float, tuple[str, ...]],
+        combo: tuple[Scenario, ...],
+        total_cost: float,
+        rounded_cost: float,
+        metrics: dict,
+        optimization_score: float,
+        rounded_score: float,
+    ) -> None:
+        self.sort_key = sort_key
+        self.combo = combo
+        self.total_cost = total_cost
+        self.rounded_cost = rounded_cost
+        self.metrics = metrics
+        self.optimization_score = optimization_score
+        self.rounded_score = rounded_score
+
+    def __lt__(self, other: "_CandidateEntry") -> bool:
+        return _is_worse_key(self.sort_key, other.sort_key)
+
+
 class OptimizationService:
 
+    def __init__(
+        self,
+        *,
+        max_scenarios: int = MAX_OPTIMIZATION_SCENARIOS,
+        max_combinations: int = MAX_OPTIMIZATION_COMBINATIONS,
+        max_combination_size: int = MAX_COMBINATION_SIZE,
+        top_k: int = DEFAULT_TOP_K,
+    ) -> None:
+        if max_scenarios < 0:
+            raise ValueError("max_scenarios must be non-negative.")
+        if max_combinations < 0:
+            raise ValueError("max_combinations must be non-negative.")
+        if max_combination_size < 1:
+            raise ValueError("max_combination_size must be at least 1.")
+        if top_k < 1:
+            raise ValueError("top_k must be at least 1.")
+
+        self.max_scenarios = max_scenarios
+        self.max_combinations = max_combinations
+        self.max_combination_size = max_combination_size
+        self.top_k = top_k
+
+    def _validate_scenarios(self, scenarios: list[Scenario]) -> None:
+        if len(scenarios) > self.max_scenarios:
+            raise ValueError(
+                f"Too many scenarios ({len(scenarios)}); "
+                f"maximum allowed is {self.max_scenarios}."
+            )
+
+        seen: set[str] = set()
+        duplicates: set[str] = set()
+        for scenario in scenarios:
+            if scenario.id in seen:
+                duplicates.add(scenario.id)
+            else:
+                seen.add(scenario.id)
+        if duplicates:
+            dup_list = ", ".join(sorted(duplicates))
+            raise ValueError(
+                f"Duplicate scenario IDs are not allowed: {dup_list}"
+            )
+
+        max_size = min(self.max_combination_size, len(scenarios))
+        total_possible = sum(
+            math.comb(len(scenarios), size)
+            for size in range(1, max_size + 1)
+        )
+        if total_possible > self.max_combinations:
+            raise ValueError(
+                f"Scenario combination count ({total_possible}) exceeds "
+                f"maximum allowed ({self.max_combinations})."
+            )
 
     def optimize(self, request: OptimizationRequest) -> OptimizationResponse:
         scenarios = request.scenarios
+        self._validate_scenarios(scenarios)
+
         budget = request.structured_query.budget
         currency = request.structured_query.currency or "INR"
         priorities = [
@@ -59,12 +166,14 @@ class OptimizationService:
         weights = self._normalize_weights(weights)
 
         # ---------------------------------------------------------
-        # 2. Generate combinations
+        # 2. Evaluate combinations using a bounded top-K min-heap
         # ---------------------------------------------------------
 
-        all_combinations = []
+        top_heap: list[_CandidateEntry] = []
+        combinations_evaluated = 0
+        max_size = min(self.max_combination_size, len(scenarios))
 
-        for size in range(1, min(3, len(scenarios)) + 1):
+        for size in range(1, max_size + 1):
             for combo in combinations(scenarios, size):
 
                 total_cost = sum(
@@ -75,6 +184,8 @@ class OptimizationService:
                 # Skip combinations above budget
                 if budget is not None and total_cost > budget:
                     continue
+
+                combinations_evaluated += 1
 
                 metrics = self._calculate_combined_metrics(combo)
 
@@ -95,75 +206,93 @@ class OptimizationService:
                     + implementation_score * weights["implementation"]
                 )
 
-                combination_id = self._generate_combination_id(
-                    combo,
-                    all_combinations,
+                rounded_score = round(optimization_score, 2)
+                rounded_cost = round(total_cost, 2)
+                canonical_ids = tuple(
+                    sorted(scenario.id for scenario in combo)
                 )
+                sort_key = (rounded_score, rounded_cost, canonical_ids)
 
-                reason = self._generate_reason(
-                    combo=combo,
-                    total_cost=total_cost,
-                    metrics=metrics,
-                    optimization_score=optimization_score,
+                if len(top_heap) < self.top_k:
+                    heapq.heappush(
+                        top_heap,
+                        _CandidateEntry(
+                            sort_key=sort_key,
+                            combo=combo,
+                            total_cost=total_cost,
+                            rounded_cost=rounded_cost,
+                            metrics=metrics,
+                            optimization_score=optimization_score,
+                            rounded_score=rounded_score,
+                        ),
+                    )
+                elif _is_worse_key(top_heap[0].sort_key, sort_key):
+                    heapq.heapreplace(
+                        top_heap,
+                        _CandidateEntry(
+                            sort_key=sort_key,
+                            combo=combo,
+                            total_cost=total_cost,
+                            rounded_cost=rounded_cost,
+                            metrics=metrics,
+                            optimization_score=optimization_score,
+                            rounded_score=rounded_score,
+                        ),
+                    )
+
+        # ---------------------------------------------------------
+        # 3. Materialize top K candidates in deterministic order
+        # ---------------------------------------------------------
+
+        top_heap.sort(reverse=True)
+        recommended = [
+            OptimizedCombination(
+                combination_id=f"combination-{rank:03d}",
+                scenario_ids=[
+                    scenario.id
+                    for scenario in entry.combo
+                ],
+                scenario_names=[
+                    scenario.name
+                    for scenario in entry.combo
+                ],
+                total_cost=entry.rounded_cost,
+                currency=currency,
+                estimated_flood_risk_reduction_percentage=round(
+                    entry.metrics["flood_reduction"],
+                    2,
+                ),
+                groundwater_recharge_benefit_percentage=round(
+                    entry.metrics["groundwater_benefit"],
+                    2,
+                ),
+                environmental_impact_score=round(
+                    entry.metrics["environmental_impact"],
+                    2,
+                ),
+                implementation_time_months=entry.metrics[
+                    "implementation_time_months"
+                ],
+                optimization_score=entry.rounded_score,
+                recommendation_reason=self._generate_reason(
+                    combo=entry.combo,
+                    total_cost=entry.total_cost,
+                    metrics=entry.metrics,
+                    optimization_score=entry.optimization_score,
                     budget=budget,
                     priorities=priorities,
-                )
-
-                all_combinations.append(
-                    OptimizedCombination(
-                        combination_id=combination_id,
-                        scenario_ids=[
-                            scenario.id
-                            for scenario in combo
-                        ],
-                        scenario_names=[
-                            scenario.name
-                            for scenario in combo
-                        ],
-                        total_cost=round(total_cost, 2),
-                        currency=currency,
-                        estimated_flood_risk_reduction_percentage=round(
-                            metrics["flood_reduction"],
-                            2,
-                        ),
-                        groundwater_recharge_benefit_percentage=round(
-                            metrics["groundwater_benefit"],
-                            2,
-                        ),
-                        environmental_impact_score=round(
-                            metrics["environmental_impact"],
-                            2,
-                        ),
-                        implementation_time_months=metrics[
-                            "implementation_time_months"
-                        ],
-                        optimization_score=round(
-                            optimization_score,
-                            2,
-                        ),
-                        recommendation_reason=reason,
-                        is_mock_estimate=True,
-                    )
-                )
-
-        # ---------------------------------------------------------
-        # 3. Sort by optimization score
-        # ---------------------------------------------------------
-
-        all_combinations.sort(
-            key=lambda combination: combination.optimization_score,
-            reverse=True,
-        )
-
-        # Return top 5
-        recommended = all_combinations[:5]
+                ),
+                is_mock_estimate=True,
+            )
+            for rank, entry in enumerate(top_heap, start=1)
+        ]
 
         return OptimizationResponse(
             region=request.structured_query.region or "Unknown",
             problem_type=request.risk_analysis.problem_type,
             budget=budget,
             currency=currency,
-            combinations_evaluated=len(all_combinations),
+            combinations_evaluated=combinations_evaluated,
 
             optimization_weights={
                 key: round(value, 4)
