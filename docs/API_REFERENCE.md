@@ -35,6 +35,19 @@ All **29** routes registered in [apps/api-express/src/routes/index.ts](../apps/a
 | `GET` | `/api/v1/infra/tree-species` | `getTreeSpecies` | `infrastructure.tree_species` ordered by `heat_reduction_factor DESC` | Active |
 | `GET` | `/api/v1/infra/climate-rules/:projectType` | `getClimateRules` | `climate.rules WHERE project_type = $1` | Active (not called by UI) |
 
+#### Retrying an infrastructure analysis
+
+Each `POST /api/v1/infra/analyze` creates a new proposal (`201`) unless you reuse a
+saved proposal's ID. To retry safely after a lost response, generate a UUID before
+the first attempt and send it as `request_id` in the JSON body on every attempt.
+
+* With the same `raw_request`, `officer_name` and `officer_email`, a retry returns
+  the saved candidates and current approval (`200`) without rerunning the analysis.
+* Changing any of those fields for a saved ID returns `409`. Use a new ID or omit
+  it for a revised proposal.
+* Concurrent first attempts can both run the analysis, but only one proposal and
+  its candidates are saved. An ID can be reused after the proposal is deleted.
+
 ### Environmental Telemetry & Files
 
 | Method | Path | Handler | Upstream / Cache / Notes | Status |

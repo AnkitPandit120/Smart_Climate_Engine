@@ -95,6 +95,12 @@ sequenceDiagram
         API->>DB: INSERT environmental.uploaded_files
     end
     Web->>API: POST /api/v1/infra/analyze
+    opt Client supplied a request_id
+        API->>DB: Look up the proposal by ID
+        break Proposal already exists
+            API-->>Web: Saved result (200) or conflicting input (409)
+        end
+    end
     API->>ML: POST /api/v1/infra/analyze (30s timeout)
     ML->>ML: Stage 1: parse_request (pcmc_nlp_parser)
     ML->>Ext: Stage 2: enrich_tools (GIS corridor, 4 nearest PostGIS sensors, Open-Meteo, benchmarks)
@@ -103,7 +109,7 @@ sequenceDiagram
     ML->>ML: Stage 5: optimize_and_model (pcmc_optimizer + pcmc_estimator + tree_species)
     ML->>LLM: Stage 6: explain_and_brief (deterministic briefs + optional LLM executive summary)
     ML-->>API: Parsed request, GIS, live conditions, RAG sources, rules, 3 ranked candidates, summary
-    API->>DB: Transaction: delete matching unapproved duplicate, INSERT projects.requests & decisions.project_candidates
+    API->>DB: Transaction: insert the proposal and candidates once per request ID
     API-->>Web: Full AnalysisResult
     Web-->>User: Render InfraResultDashboard (cards, metrics, radar chart)
 ```

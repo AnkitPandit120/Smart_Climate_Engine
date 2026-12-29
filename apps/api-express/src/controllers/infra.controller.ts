@@ -1,10 +1,13 @@
+import { randomUUID } from "node:crypto";
 import { Request, Response } from "express";
+import type { Pool, PoolClient } from "pg";
 import { z } from "zod";
 import { env } from "../config/env.js";
 import { pool } from "../db/pool.js";
 import { AppError } from "../middleware/errorHandler.js";
 
 const analyzeSchema = z.object({
+  request_id: z.string().uuid().optional(),
   raw_request: z.string().min(3, "Project request text is required"),
   officer_name: z.string().min(1).default("PCMC Officer"),
   officer_email: z.string().email().optional(),
@@ -72,7 +75,14 @@ function formatRequestRow(reqRow: any, candRows: any[], chosenRow?: any) {
  * Full pipeline: ML analysis -> persist projects.requests + decisions.project_candidates
  */
 export async function analyzeInfraRequest(req: Request, res: Response): Promise<void> {
-  const payload = analyzeSchema.parse(req.body);
+  const { request_id, ...payload } = analyzeSchema.parse(req.body);
+  if (request_id) {
+    const existing = await loadInfraRequest(pool, request_id, payload);
+    if (existing) {
+      res.status(200).json(existing);
+      return;
+    }
+  }
 
   let mlRes: globalThis.Response;
   try {
@@ -101,35 +111,23 @@ export async function analyzeInfraRequest(req: Request, res: Response): Promise<
   const startCoords = Array.isArray(loc.start_coords) && loc.start_coords.length === 2 ? loc.start_coords : null;
   const endCoords = Array.isArray(loc.end_coords) && loc.end_coords.length === 2 ? loc.end_coords : null;
 
+  const id = request_id ?? randomUUID();
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
 
-    // Avoid duplicate clutter when re-running an identical unapproved proposal
-    await client.query(
-      `DELETE FROM projects.requests
-       WHERE status != 'approved'
-         AND LOWER(COALESCE(location_description, '')) = LOWER($1)
-         AND project_type = $2
-         AND COALESCE(budget_crores, -1) = COALESCE($3::numeric, -1)`,
-      [
-        parsed.location_description || loc.corridor || "PCMC Area",
-        parsed.project_type || "road",
-        parsed.budget_crores ?? null,
-      ],
-    );
-
+    // Only an explicit request ID identifies a retry. Similar proposals can be independent.
     const reqInsert = await client.query(
       `INSERT INTO projects.requests (
         officer_name, officer_email, raw_request, project_type, location_description,
         start_point, end_point, budget_crores, deadline_months, green_infra_requested,
-        special_constraints, location_meta, climate_rules, summary, status
+        special_constraints, location_meta, climate_rules, summary, status, id
       ) VALUES (
         $1, $2, $3, $4, $5,
         CASE WHEN $6::float IS NOT NULL AND $7::float IS NOT NULL THEN ST_SetSRID(ST_MakePoint($6, $7), 4326) ELSE NULL END,
         CASE WHEN $8::float IS NOT NULL AND $9::float IS NOT NULL THEN ST_SetSRID(ST_MakePoint($8, $9), 4326) ELSE NULL END,
-        $10, $11, $12, $13, $14, $15, $16, 'complete'
-      ) RETURNING *`,
+        $10, $11, $12, $13, $14, $15, $16, 'complete', $17
+      ) ON CONFLICT (id) DO NOTHING RETURNING *`,
       [
         payload.officer_name,
         payload.officer_email ?? null,
@@ -147,10 +145,19 @@ export async function analyzeInfraRequest(req: Request, res: Response): Promise<
         JSON.stringify(loc),
         JSON.stringify(mlData.climate_rules_applied || {}),
         mlData.summary || "",
+        id,
       ],
     );
 
     const savedReq = reqInsert.rows[0];
+    if (!savedReq) {
+      // A concurrent retry may have committed while the analysis was running.
+      const existing = await loadInfraRequest(client, id, payload);
+      if (!existing) throw new AppError(409, "Project request no longer exists");
+      await client.query("COMMIT");
+      res.status(200).json(existing);
+      return;
+    }
     const savedCandidates: any[] = [];
 
     for (const c of mlData.candidates || []) {
@@ -259,22 +266,38 @@ export async function listInfraRequests(_req: Request, res: Response): Promise<v
  * GET /api/v1/infra/requests/:id
  */
 export async function getInfraRequest(req: Request, res: Response): Promise<void> {
-  const { id } = req.params;
-  const reqRes = await pool.query(`SELECT * FROM projects.requests WHERE id = $1`, [id]);
-  if (reqRes.rowCount === 0) throw new AppError(404, "Project request not found");
+  const result = await loadInfraRequest(pool, req.params.id);
+  if (!result) throw new AppError(404, "Project request not found");
+  res.json(result);
+}
 
-  const [candRes, chosenRes] = await Promise.all([
-    pool.query(
-      `SELECT * FROM decisions.project_candidates WHERE request_id = $1 ORDER BY candidate_rank ASC`,
-      [id],
-    ),
-    pool.query(
-      `SELECT * FROM decisions.chosen WHERE request_id = $1 ORDER BY approved_at DESC LIMIT 1`,
-      [id],
-    ),
-  ]);
+async function loadInfraRequest(db: Pool | PoolClient, id: string, retry?: z.infer<typeof analyzeSchema>) {
+  const reqRes = await db.query(`SELECT * FROM projects.requests WHERE id = $1`, [id]);
+  const row = reqRes.rows[0];
+  if (!row) return;
+  if (
+    retry &&
+    (row.raw_request !== retry.raw_request ||
+      row.officer_name !== retry.officer_name ||
+      row.officer_email !== (retry.officer_email ?? null))
+  ) {
+    throw new AppError(409, "Request ID already used for a different proposal");
+  }
 
-  res.json(formatRequestRow(reqRes.rows[0], candRes.rows, chosenRes.rows[0]));
+  const candidates = () => db.query(
+    `SELECT * FROM decisions.project_candidates WHERE request_id = $1 ORDER BY candidate_rank ASC`,
+    [id],
+  );
+  const approval = () => db.query(
+    `SELECT * FROM decisions.chosen WHERE request_id = $1 ORDER BY approved_at DESC LIMIT 1`,
+    [id],
+  );
+  // A transaction uses a single connection. Only the pool can run queries in parallel.
+  const [candRes, chosenRes] = db === pool
+    ? await Promise.all([candidates(), approval()])
+    : [await candidates(), await approval()];
+
+  return formatRequestRow(row, candRes.rows, chosenRes.rows[0]);
 }
 
 /**
