@@ -12,6 +12,9 @@ BRIDGE_COST_PER_KM = 18.0
 WATER_LINE_COST_PER_KM = 2.1
 PARK_COST_PER_HECTARE = 0.95
 
+INR_PER_CRORE = 10_000_000.0
+ROAD_PERMEABLE_PAVING_COST_INR_PER_M2 = 3000.0
+GENERAL_PERMEABLE_PAVING_COST_INR_PER_M2 = 2500.0
 TREE_PLANTING_OVERHEAD_PER_SAPLING = 150  # INR (labour, guards, watering)
 TRAFFIC_GAIN_PER_M_WIDTH = 8.0            # %
 DEFAULT_CO2_KG_PER_TREE_PER_YR = 20.0
@@ -34,10 +37,10 @@ class PCMCEstimator:
     ) -> dict:
         construction = length_km * width_increase_m * ROAD_COST_PER_KM_PER_M
         perm_area = (length_km * 1000) * width_increase_m * (permeable_paving_pct / 100)
-        perm_cost = perm_area * 0.000003  # Rs 3000/m2 -> Cr
+        perm_cost = perm_area * ROAD_PERMEABLE_PAVING_COST_INR_PER_M2 / INR_PER_CRORE
 
         trees_count = int((length_km * 1000 * 2) / 8) if tree_strip_width_m > 0 else 0
-        tree_cost = trees_count * (tree_cost_per_sapling + TREE_PLANTING_OVERHEAD_PER_SAPLING) / 1e7
+        tree_cost = trees_count * (tree_cost_per_sapling + TREE_PLANTING_OVERHEAD_PER_SAPLING) / INR_PER_CRORE
         total_cost = construction + perm_cost + tree_cost
 
         corridor_area_m2 = max(
@@ -202,19 +205,19 @@ class PCMCEstimator:
             site_m2 = max(2000.0, area_hectares * 10000.0)
             base_cost = area_hectares * 4.5 * capex_intensity
             perm_area = site_m2 * (permeable_paving_pct / 100.0) * 0.45
-            perm_cost = perm_area * 0.0000025
+            perm_cost = perm_area * GENERAL_PERMEABLE_PAVING_COST_INR_PER_M2 / INR_PER_CRORE
             trees_count = int(area_hectares * 65 * (max(0.5, tree_strip_width_m) / 2.0)) if tree_strip_width_m > 0 else 0
             traffic_gain = round(min(22.0, 6.0 + capex_intensity * 6.0), 1)
         else:
             corridor_m2 = max(5000.0, length_km * 1000.0 * (12.0 + tree_strip_width_m * 2))
             base_cost = length_km * 3.2 * capex_intensity
             perm_area = length_km * 1000.0 * 4.0 * (permeable_paving_pct / 100.0)
-            perm_cost = perm_area * 0.0000025
+            perm_cost = perm_area * GENERAL_PERMEABLE_PAVING_COST_INR_PER_M2 / INR_PER_CRORE
             trees_count = int((length_km * 1000.0 * 2) / 9.0) if tree_strip_width_m > 0 else 0
             site_m2 = corridor_m2
             traffic_gain = round(min(30.0, 10.0 + capex_intensity * 10.0), 1)
 
-        tree_cost = trees_count * (tree_cost_per_sapling + TREE_PLANTING_OVERHEAD_PER_SAPLING) / 1e7
+        tree_cost = trees_count * (tree_cost_per_sapling + TREE_PLANTING_OVERHEAD_PER_SAPLING) / INR_PER_CRORE
         total_cost = base_cost + perm_cost + tree_cost
 
         canopy_area_m2 = trees_count * math.pi * (mature_canopy_radius_m ** 2)

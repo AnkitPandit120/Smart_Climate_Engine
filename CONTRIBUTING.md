@@ -95,7 +95,7 @@ Service URLs:
 These are real issues found during codebase documentation. They make great starter PRs — please keep them in mind when debugging!
 
 ### High-Priority Calculation & Logic Bugs
-1. **Permeable paving cost is 100× too low** — `apps/ml-service/app/services/pcmc_estimator.py` multiplies area by `0.000003` Cr/m² (₹30/m²) instead of `0.0003` Cr/m² (₹3,000/m²). Same `0.0000025` issue in `estimate_general`.
+1. **Permeable paving cost conversion (resolved)** — `apps/ml-service/app/services/pcmc_estimator.py` converts `ROAD_PERMEABLE_PAVING_COST_INR_PER_M2` (₹3,000/m²) and `GENERAL_PERMEABLE_PAVING_COST_INR_PER_M2` (₹2,500/m²) to INR crore via `INR_PER_CRORE` (`10_000_000`).
 2. **Lakhs parsed as Crores (100× inflation)** — `apps/ml-service/app/services/pcmc_nlp_parser.py` matches `lac(h)s?` in the same regex as `cr(ore)s?` without dividing by 100.
 3. **Corridor start/end order (resolved)** — `pcmc_nlp_parser.py` prioritizes explicit *from … to …* and *between … and …* pairs of known locations. Otherwise it uses the first two distinct known locations in the request.
 4. **Hardcoded `green_infra_requested=True`** — `pcmc_langgraph_workflow.py` (`stage_optimize_and_model`) ignores `parsed["green_infra_requested"]`.
