@@ -13,7 +13,8 @@ from typing import Any, Dict, List, Optional, TypedDict
 
 from langgraph.graph import END, StateGraph
 
-from app.db import query_all, query_one
+from app.db import query_one
+from app.repositories.environmental_data_repository import EnvironmentalDataRepository
 from .llm_provider import invoke_open_source_llm
 from .pcmc_ai_explainer import get_explainer
 from .pcmc_external_tools import map_tool, open_meteo_tool, web_tool
@@ -72,23 +73,8 @@ def stage_enrich_external_tools(state: PipelineState) -> PipelineState:
     mid_lon = (c1[0] + c2[0]) / 2.0
     mid_lat = (c1[1] + c2[1]) / 2.0
 
-    # Query nearest real PostGIS environmental sensors to corridor midpoint
     try:
-        sensors = query_all(
-            """
-            SELECT
-                source,
-                variable,
-                value,
-                unit,
-                ROUND((ST_Distance(location::geography, ST_SetSRID(ST_MakePoint(%s, %s), 4326)::geography) / 1000.0)::numeric, 2)::float AS distance_km
-            FROM environmental.data_points
-            ORDER BY ST_Distance(location::geography, ST_SetSRID(ST_MakePoint(%s, %s), 4326)::geography) ASC
-            LIMIT 4
-            """,
-            (mid_lon, mid_lat, mid_lon, mid_lat),
-        )
-        gis_data["nearby_sensors"] = sensors
+        gis_data["nearby_sensors"] = EnvironmentalDataRepository().get_nearby_sensors(mid_lon, mid_lat)
         trace.append("postgis_sensor_query")
     except Exception as exc:
         logger.debug("PostGIS sensor lookup failed: %s", exc)

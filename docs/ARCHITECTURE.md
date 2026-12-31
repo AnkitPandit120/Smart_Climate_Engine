@@ -103,7 +103,7 @@ sequenceDiagram
     end
     API->>ML: POST /api/v1/infra/analyze (30s timeout)
     ML->>ML: Stage 1: parse_request (pcmc_nlp_parser)
-    ML->>Ext: Stage 2: enrich_tools (GIS corridor, 4 nearest PostGIS sensors, Open-Meteo, benchmarks)
+    ML->>Ext: Stage 2: enrich_tools (GIS corridor, up to 4 recent local PostGIS readings, Open-Meteo, benchmarks)
     ML->>Ext: Stage 3: rag_retrieve (+ optional web_rag_enrich via DuckDuckGo)
     ML->>DB: Stage 4: audit_climate_rules (SELECT climate.rules)
     ML->>ML: Stage 5: optimize_and_model (pcmc_optimizer + pcmc_estimator + tree_species)
@@ -113,6 +113,21 @@ sequenceDiagram
     API-->>Web: Full AnalysisResult
     Web-->>User: Render InfraResultDashboard (cards, metrics, radar chart)
 ```
+
+The corridor midpoint and the research tool `postgis_sensor_query` use the same local sensor query.
+Within the configured radius and time window, it takes the latest finite reading per source and variable.
+Each variable gets its nearest station before a second station for any variable. Distance determines the
+order within each round, with more recent samples first on a tie. The query compares unrounded distances.
+Results include the observation time (`recorded_at`, ISO 8601 with offset), distance in kilometres
+and the reported unit. Zero is a reading. Missing, future and non-finite observations are excluded.
+The list is empty when there are no qualifying measurements. These filters also apply to sample data,
+so readings seeded at setup age out. Use positive finite numbers for both sensor settings.
+Invalid limits log a warning and return no readings.
+
+To run the query tests, set `PCMC_TEST_DATABASE_URL` to an isolated PostGIS database initialized with
+[`01_init.sql`](../infra/db/init/01_init.sql). From `apps/ml-service`, run
+`python -m pytest tests/test_pcmc_sensors.py`. The selection tests use temporary tables and skip
+when that environment variable is unset.
 
 ### Flow 2: Interactive Scenario Simulator (`Simulate` tab)
 
@@ -283,6 +298,8 @@ Variables are configured via `.env` (copied from [.env.example](../.env.example)
 | `CORS_ORIGINS` | `api-express` | `http://localhost:3000` | Comma-separated allowed origins |
 | `RATE_LIMIT_WINDOW_MS` / `RATE_LIMIT_MAX` | `api-express` | `60000` / `100` | Global in-memory rate limiter |
 | `ML_SERVICE_PORT` / `ML_SERVICE_URL` | Compose / `api-express` | `8000` / `http://ml-service:8000` | FastAPI port & internal URL |
+| `PCMC_SENSOR_RADIUS_KM` | `ml-service` | `10` | Maximum distance to a sensor, in kilometres |
+| `PCMC_SENSOR_MAX_AGE_HOURS` | `ml-service` | `24` | Oldest accepted observation, in hours before the database clock |
 | `WEB_PORT` | Compose | `3000` | Next.js host port |
 | `NEXT_PUBLIC_API_URL` | `web` | `http://localhost:4000` | Express base URL used by browser |
 | `NEXT_PUBLIC_ML_SERVICE_URL` | Compose | `http://localhost:8000` | Passed to container, currently unused in `apps/web/src` |

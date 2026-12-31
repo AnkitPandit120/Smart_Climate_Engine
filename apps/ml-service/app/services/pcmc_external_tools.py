@@ -529,20 +529,10 @@ def build_langchain_tools() -> List[Any]:
 
     @tool
     def postgis_sensor_query(latitude: float, longitude: float, limit: int = 5) -> str:
-        """Query the nearest live municipal environmental sensors from PostGIS (environmental.data_points)."""
-        from app.db import query_all
+        """Query recent local environmental measurements from PostGIS."""
+        from app.repositories.environmental_data_repository import EnvironmentalDataRepository
 
-        rows = query_all(
-            """
-            SELECT source, variable, value, unit,
-                   ROUND((ST_Distance(location::geography, ST_SetSRID(ST_MakePoint(%s, %s), 4326)::geography) / 1000.0)::numeric, 2)::float AS distance_km,
-                   recorded_at
-            FROM environmental.data_points
-            ORDER BY ST_Distance(location::geography, ST_SetSRID(ST_MakePoint(%s, %s), 4326)::geography) ASC
-            LIMIT %s
-            """,
-            (longitude, latitude, longitude, latitude, min(limit, 20)),
-        )
+        rows = EnvironmentalDataRepository().get_nearby_sensors(longitude, latitude, limit=min(limit, 20))
         return _json_dumps({"coords": {"lat": latitude, "lon": longitude}, "sensors": rows})
 
     @tool
