@@ -29,7 +29,7 @@ All **29** routes registered in [apps/api-express/src/routes/index.ts](../apps/a
 | `POST` | `/api/v1/infra/simulate` | `simulateInfra` | `POST /api/v1/infra/simulate` (15s timeout) | Active |
 | `GET` | `/api/v1/infra/requests` | `listInfraRequests` | Postgres (`LIMIT 20`, joins candidates & `chosen`) | Active |
 | `GET` | `/api/v1/infra/requests/:id` | `getInfraRequest` | Postgres (single request + candidates + approval) | Active (not called by UI) |
-| `POST` | `/api/v1/infra/requests/:id/approve` | `approveInfraRequest` | Transaction: `INSERT decisions.chosen` + `status='approved'` | Active |
+| `POST` | `/api/v1/infra/requests/:id/approve` | `approveInfraRequest` | Approves one design per request (see below) | Active |
 | `DELETE` | `/api/v1/infra/requests/:id` | `deleteInfraRequest` | Deletes `decisions.chosen` & `projects.requests` | Active |
 | `GET` | `/api/v1/infra/historical` | `listHistoricalProjects` | `projects.historical` with `ST_AsGeoJSON(geometry)` | Active |
 | `GET` | `/api/v1/infra/tree-species` | `getTreeSpecies` | `infrastructure.tree_species` ordered by `heat_reduction_factor DESC` | Active |
@@ -47,6 +47,17 @@ the first attempt and send it as `request_id` in the JSON body on every attempt.
   it for a revised proposal.
 * Concurrent first attempts can both run the analysis, but only one proposal and
   its candidates are saved. An ID can be reused after the proposal is deleted.
+
+#### Approving a design
+
+`POST /api/v1/infra/requests/:id/approve` accepts a `candidate_id` or a `rank`
+(default `1`). The first approval saves the decision and returns `201`. Retrying
+the same design returns `200` with the original decision, including its officer
+and timestamp. A retry cannot change the notes.
+
+If two approvals arrive together, only one creates a decision. A different
+candidate for an approved request returns `409`. A missing request or a
+candidate that does not belong to that request returns `404`.
 
 ### Environmental Telemetry & Files
 
