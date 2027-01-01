@@ -308,51 +308,54 @@ export async function approveInfraRequest(req: Request, res: Response): Promise<
   const { id } = req.params;
   const body = approveSchema.parse(req.body);
 
-  const reqCheck = await pool.query(`SELECT id FROM projects.requests WHERE id = $1`, [id]);
-  if (reqCheck.rowCount === 0) throw new AppError(404, "Project request not found");
-
-  let candQuery;
-  if (body.candidate_id) {
-    candQuery = await pool.query(
-      `SELECT * FROM decisions.project_candidates WHERE id = $1 AND request_id = $2`,
-      [body.candidate_id, id],
-    );
-  } else {
-    candQuery = await pool.query(
-      `SELECT * FROM decisions.project_candidates WHERE request_id = $1 AND candidate_rank = $2`,
-      [id, body.rank ?? 1],
-    );
-  }
-
-  if (candQuery.rowCount === 0) {
-    throw new AppError(404, "Candidate design not found for this request");
-  }
-
-  const candidate = candQuery.rows[0];
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    const chosen = await client.query(
-      `INSERT INTO decisions.chosen (request_id, candidate_id, officer_name, approval_notes)
-       VALUES ($1, $2, $3, $4)
-       RETURNING *`,
-      [id, candidate.id, body.officer_name, body.approval_notes ?? null],
-    );
-    await client.query(
-      `UPDATE projects.requests SET status = 'approved' WHERE id = $1`,
+    // Lock the request first. There is no decision row to lock on the first approval.
+    const request = await client.query("SELECT id FROM projects.requests WHERE id = $1 FOR UPDATE", [id]);
+    if (request.rowCount === 0) throw new AppError(404, "Project request not found");
+
+    const candidates = body.candidate_id
+      ? await client.query(
+          "SELECT id, candidate_rank FROM decisions.project_candidates WHERE request_id = $1 AND id = $2",
+          [id, body.candidate_id],
+        )
+      : await client.query(
+          "SELECT id, candidate_rank FROM decisions.project_candidates WHERE request_id = $1 AND candidate_rank = $2",
+          [id, body.rank ?? 1],
+        );
+    const candidate = candidates.rows[0];
+    if (!candidate) throw new AppError(404, "Candidate design not found for this request");
+
+    const previous = await client.query(
+      "SELECT * FROM decisions.chosen WHERE request_id = $1 ORDER BY approved_at DESC LIMIT 1",
       [id],
     );
+    let chosen = previous.rows[0];
+    if (chosen && chosen.candidate_id !== candidate.id) {
+      throw new AppError(409, "A different design has already been approved for this request");
+    }
+    if (!chosen) {
+      const inserted = await client.query(
+        `INSERT INTO decisions.chosen (request_id, candidate_id, officer_name, approval_notes)
+         VALUES ($1, $2, $3, $4)
+         RETURNING *`,
+        [id, candidate.id, body.officer_name, body.approval_notes ?? null],
+      );
+      chosen = inserted.rows[0];
+      await client.query("UPDATE projects.requests SET status = 'approved' WHERE id = $1", [id]);
+    }
     await client.query("COMMIT");
 
-    res.status(201).json({
+    res.status(previous.rowCount ? 200 : 201).json({
       success: true,
       data: {
-        chosen_id: chosen.rows[0].id,
+        chosen_id: chosen.id,
         request_id: id,
         candidate_id: candidate.id,
         rank: candidate.candidate_rank,
-        officer_name: chosen.rows[0].officer_name,
-        approved_at: chosen.rows[0].approved_at,
+        officer_name: chosen.officer_name,
+        approved_at: chosen.approved_at,
       },
     });
   } catch (err) {

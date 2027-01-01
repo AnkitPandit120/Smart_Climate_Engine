@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import type { Request, Response as ExpressResponse } from "express";
 import { Pool } from "pg";
 import { analyzeInfraRequest, approveInfraRequest } from "../src/controllers/infra.controller.js";
@@ -73,7 +73,8 @@ test("replays return the saved analysis without contacting the ML service", asyn
 
 // Run against a disposable database initialized with both infra/db/init scripts.
 const database = process.env.INFRA_TEST_DATABASE_URL;
-test("only retries of the same proposal reuse its candidates and approval", { skip: !database }, async (t) => {
+
+function setupDatabase(t: TestContext) {
   const db = new Pool({ connectionString: database });
   t.mock.method(pool, "query", db.query.bind(db));
   t.mock.method(pool, "connect", db.connect.bind(db));
@@ -89,7 +90,20 @@ test("only retries of the same proposal reuse its candidates and approval", { sk
     assert.ok(!("request_id" in JSON.parse(String(options.body))));
     return analysis(location);
   });
+  return { db, location, ml };
+}
 
+async function approve(id: string, body: object) {
+  const res = response();
+  await approveInfraRequest(
+    { params: { id }, body } as unknown as Request,
+    res as unknown as ExpressResponse,
+  );
+  return res;
+}
+
+test("only retries of the same proposal reuse its candidates and approval", { skip: !database }, async (t) => {
+  const { db, location, ml } = setupDatabase(t);
   const first = await analyze(proposal);
   const other = await analyze({ ...proposal, officer_name: "Ari" });
   const revised = await analyze({ ...proposal, raw_request: "Add shade within 12 months" });
@@ -111,10 +125,7 @@ test("only retries of the same proposal reuse its candidates and approval", { sk
   assert.deepEqual(saved.rows.map(row => row.id).sort(), expected);
 
   const candidate = pair[0].body.candidates[0].id;
-  await approveInfraRequest(
-    { params: { id: keyed.request_id }, body: { candidate_id: candidate } } as unknown as Request,
-    response() as unknown as ExpressResponse,
-  );
+  await approve(keyed.request_id, { candidate_id: candidate });
   const calls = ml.mock.callCount();
   await assert.rejects(analyze({ ...keyed, officer_name: "Ari" }), { statusCode: 409 });
   const replay = await analyze(keyed);
@@ -122,4 +133,57 @@ test("only retries of the same proposal reuse its candidates and approval", { sk
   assert.equal(replay.body.status, "approved");
   assert.equal(replay.body.approved_candidate_id, candidate);
   assert.equal(ml.mock.callCount(), calls);
+});
+
+test("approval retries keep the original decision and reject a different candidate", { skip: !database }, async (t) => {
+  const { db } = setupDatabase(t);
+  const { request_id, candidates } = (await analyze(proposal)).body;
+  const first = await approve(request_id, { rank: 2, officer_name: "Lee", approval_notes: "Shade" });
+  const retry = await approve(request_id, { candidate_id: candidates[1].id, officer_name: "Ari" });
+  assert.equal(first.statusCode, 201);
+  assert.equal(retry.statusCode, 200);
+  assert.deepEqual(retry.body, first.body);
+  await assert.rejects(approve(request_id, { rank: 1 }), { statusCode: 409 });
+  await assert.rejects(approve(request_id, { candidate_id: randomUUID() }), { statusCode: 404 });
+
+  const saved = await db.query(
+    "SELECT candidate_id, officer_name, approval_notes FROM decisions.chosen WHERE request_id = $1",
+    [request_id],
+  );
+  assert.deepEqual(saved.rows, [{ candidate_id: candidates[1].id, officer_name: "Lee", approval_notes: "Shade" }]);
+});
+
+test("concurrent approvals of the same candidate return one decision", { skip: !database }, async (t) => {
+  const { db } = setupDatabase(t);
+  const { request_id, candidates } = (await analyze(proposal)).body;
+  const pair = await Promise.all([
+    approve(request_id, {}),
+    approve(request_id, { candidate_id: candidates[0].id }),
+  ]);
+  assert.deepEqual(pair.map(res => res.statusCode).sort(), [200, 201]);
+  assert.deepEqual(pair[0].body, pair[1].body);
+
+  const saved = await db.query("SELECT id FROM decisions.chosen WHERE request_id = $1", [request_id]);
+  assert.deepEqual(saved.rows, [{ id: pair[0].body.data.chosen_id }]);
+});
+
+test("concurrent approvals of different candidates produce one conflict", { skip: !database }, async (t) => {
+  const { db } = setupDatabase(t);
+  const { request_id } = (await analyze(proposal)).body;
+  const results = await Promise.allSettled([
+    approve(request_id, { rank: 1 }),
+    approve(request_id, { rank: 2 }),
+  ]);
+  const success = results.find(result => result.status === "fulfilled");
+  const conflict = results.find(result => result.status === "rejected");
+  assert.ok(success && conflict);
+  assert.equal(success.value.statusCode, 201);
+  assert.equal(conflict.reason.statusCode, 409);
+
+  const saved = await db.query(
+    `SELECT r.status, c.candidate_id FROM projects.requests r
+     JOIN decisions.chosen c ON c.request_id = r.id WHERE r.id = $1`,
+    [request_id],
+  );
+  assert.deepEqual(saved.rows, [{ status: "approved", candidate_id: success.value.body.data.candidate_id }]);
 });
