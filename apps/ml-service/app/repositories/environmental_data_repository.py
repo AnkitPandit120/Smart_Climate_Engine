@@ -1,4 +1,8 @@
+import logging
+import math
+import os
 from datetime import date
+
 from app.db import query_all
 from app.schemas.environmental_data import (
     DrainageData,
@@ -10,11 +14,59 @@ from app.schemas.environmental_data import (
     WaterLevelRecord,
 )
 
+logger = logging.getLogger(__name__)
+
 
 class EnvironmentalDataRepository:
     """
     Environmental data repository querying live PostGIS telemetry and historical PCMC records.
     """
+
+    def get_nearby_sensors(self, longitude: float, latitude: float, limit: int = 4) -> list[dict]:
+        """Return recent local readings, giving each variable a turn before repeats."""
+        try:
+            radius_km = float(os.getenv("PCMC_SENSOR_RADIUS_KM", "10"))
+            max_age_hours = float(os.getenv("PCMC_SENSOR_MAX_AGE_HOURS", "24"))
+            if not all(math.isfinite(v) and v > 0 for v in (radius_km, max_age_hours)):
+                raise ValueError
+        except ValueError:
+            logger.warning(
+                "PCMC_SENSOR_RADIUS_KM and PCMC_SENSOR_MAX_AGE_HOURS "
+                "must be positive finite numbers"
+            )
+            return []
+
+        rows = query_all(
+            """
+            WITH origin AS (
+                SELECT ST_SetSRID(ST_MakePoint(%s, %s), 4326)::geography AS point
+            ), latest AS (
+                SELECT DISTINCT ON (source, variable)
+                    source, variable, value, unit, recorded_at,
+                    ST_Distance(location::geography, origin.point) AS distance_m
+                FROM environmental.data_points CROSS JOIN origin
+                WHERE recorded_at BETWEEN NOW() - %s * INTERVAL '1 hour' AND NOW()
+                  AND ST_DWithin(location::geography, origin.point, %s)
+                  -- PostgreSQL sorts NaN above infinity. The bounds also exclude NULL.
+                  AND value > '-Infinity'::float AND value < 'Infinity'::float
+                ORDER BY source, variable, recorded_at DESC, created_at DESC NULLS LAST, id DESC
+            ), ranked AS (
+                SELECT *, ROW_NUMBER() OVER (
+                    PARTITION BY variable ORDER BY distance_m, recorded_at DESC, source
+                ) AS variable_rank
+                FROM latest
+            )
+            SELECT source, variable, value, unit, recorded_at,
+                   ROUND((distance_m / 1000.0)::numeric, 2)::float AS distance_km
+            FROM ranked
+            ORDER BY variable_rank, distance_m, recorded_at DESC, source, variable
+            LIMIT %s
+            """,
+            (longitude, latitude, max_age_hours, radius_km * 1000, limit),
+        )
+        for row in rows:
+            row["recorded_at"] = row["recorded_at"].isoformat()
+        return rows
 
     def get_data_for_region(self, region: str) -> EnvironmentalDataset:
         rows = query_all(
