@@ -7,6 +7,7 @@ import {
   Radar,
   PolarGrid,
   PolarAngleAxis,
+  PolarRadiusAxis,
   ResponsiveContainer,
   Tooltip,
   Legend,
@@ -199,6 +200,11 @@ function CandidateCard({
   );
 }
 
+function radarScore(value: number | null | undefined, scale: number, baseline = 0): number | null {
+  if (typeof value !== "number" || !Number.isFinite(value)) return null;
+  return Math.round(Math.min(100, Math.max(0, baseline + value * scale)));
+}
+
 function TradeoffRadar({
   candidates,
   focusedIdx,
@@ -219,14 +225,14 @@ function TradeoffRadar({
     { axis: "Cost Fit" },
     { axis: "Flood Safety" },
   ].map((d) => {
-    const row: Record<string, string | number> = { axis: d.axis };
+    const row: Record<string, string | number | null> = { axis: d.axis };
     items.forEach((c, i) => {
       const label = labels[i];
-      if (d.axis === "Traffic") row[label] = Math.round(Math.min(100, Math.abs(c.traffic_change_pct) * 2.2));
-      if (d.axis === "Cooling") row[label] = Math.round(Math.min(100, c.heat_reduction_c * 45));
-      if (d.axis === "Carbon") row[label] = Math.round(Math.min(100, c.carbon_offset_t_per_yr * 3.0));
-      if (d.axis === "Cost Fit") row[label] = Math.round(Math.min(100, Math.max(10, (c.cost_headroom_crores ?? 0) * 4 + 55)));
-      if (d.axis === "Flood Safety") row[label] = Math.round(Math.min(100, Math.abs(c.flood_risk_change_pct) * 4));
+      if (d.axis === "Traffic") row[label] = radarScore(c.traffic_change_pct, 2.2, 50);
+      if (d.axis === "Cooling") row[label] = radarScore(c.heat_reduction_c, 45);
+      if (d.axis === "Carbon") row[label] = radarScore(c.carbon_offset_t_per_yr, 3);
+      if (d.axis === "Cost Fit") row[label] = radarScore(c.cost_headroom_crores, 4, 55);
+      if (d.axis === "Flood Safety") row[label] = radarScore(c.flood_risk_change_pct, -4, 50);
     });
     return row;
   });
@@ -240,7 +246,9 @@ function TradeoffRadar({
         <div>
           <h3 className="font-serif text-lg text-notion-text">Trade-offs</h3>
           <p className="text-xs text-notion-secondary">
-            Click an option below or on the legend to inspect its trade-offs.
+            Relative scores, 0–100 (higher is better). Traffic and flood safety: 50 means no change.
+            Cooling and carbon increase with reductions and offsets; cost fit increases with budget headroom.
+            Missing estimates are shown at the center without a score.
           </p>
         </div>
 
@@ -279,6 +287,7 @@ function TradeoffRadar({
           <ResponsiveContainer width="100%" height={260}>
             <RadarChart data={data}>
               <PolarGrid stroke="var(--notion-border)" />
+              <PolarRadiusAxis domain={[0, 100]} axisLine={false} tick={false} />
               <PolarAngleAxis dataKey="axis" tick={{ fill: "var(--notion-secondary)", fontSize: 11 }} />
               {items.map((c, i) => {
                 const label = labels[i];
@@ -304,6 +313,8 @@ function TradeoffRadar({
                 }}
               />
               <Tooltip
+                filterNull={false}
+                formatter={(value) => value == null ? "No estimate" : `${value} / 100`}
                 contentStyle={{
                   backgroundColor: "var(--notion-bg)",
                   border: "1px solid var(--notion-border)",
